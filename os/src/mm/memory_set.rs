@@ -9,6 +9,7 @@ use alloc::collections::BTreeMap;
 use alloc::sync::Arc;
 use alloc::vec::Vec;
 use core::arch::asm;
+use core::cmp::{min, max};
 use lazy_static::*;
 use riscv::register::satp;
 
@@ -284,6 +285,15 @@ impl MemorySet {
         self.page_table.translate(vpn)
     }
 
+    /// Translate a virtual page number to a page table entry
+    pub fn translate_permitted(&self, vpn: VirtPageNum, is_user: bool, need_write: bool) -> Option<PageTableEntry> {
+        let pte = self.page_table.translate(vpn)?;
+        if !pte.readable() { None }
+        else if is_user && !pte.is_user() { None } 
+        else if need_write && !pte.writable() { None}
+        else { Some(pte) }
+    }
+
     ///Remove all `MapArea`
     pub fn recycle_data_pages(&mut self) {
         self.areas.clear();
@@ -317,6 +327,91 @@ impl MemorySet {
         } else {
             false
         }
+    }
+
+    /// map: allocate space (may create a new area) and do the mapping
+    pub fn map(&mut self, start: VirtAddr, len: usize, permission: MapPermission) -> bool {
+        if start.0 % PAGE_SIZE != 0 { return false; }
+
+        let vpn_begin = VirtAddr::from(start).floor();
+        let vpn_end = VirtAddr::from(start.0 + len).ceil();
+        let end: VirtAddr = vpn_end.into();
+
+        if let Some(_) = self
+            .areas
+            .iter_mut()
+            .find(
+                |area| area.vpn_range.get_start() < area.vpn_range.get_end() 
+                    && area.vpn_range.get_start() < vpn_end && area.vpn_range.get_end() > vpn_begin
+            )
+        {
+            // range contains allocated page
+            false
+        }
+        else {
+            self.insert_framed_area(start, end, permission);
+            true
+        } 
+    }
+
+    /// unmap virtual address [start, start + len)
+    pub fn unmap(&mut self, start: VirtAddr, len: usize) -> bool {
+        if start.0 % PAGE_SIZE != 0 { return false; }       // The tutorail doesn't mention this.
+
+        let vpn_begin = VirtAddr::from(start).floor();
+        let vpn_end = VirtAddr::from(start.0 + len).ceil();
+
+        if let Some(area) = self
+            .areas
+            .iter_mut()
+            .find(|area| vpn_begin > area.vpn_range.get_start() && vpn_end < area.vpn_range.get_end())
+        {
+            // [start, start + len) splits 1 area into 2 areas
+            let new_area = area.split(&mut self.page_table, VPNRange::new(vpn_begin, vpn_end));
+            self.areas.push(new_area);
+            true
+        }
+        else {
+            let mut intersect: Vec<VPNRange> = self
+                .areas
+                .iter_mut()
+                .filter_map(
+                    |area| -> Option<VPNRange> {
+                        let left = max(area.vpn_range.get_start(), vpn_begin);
+                        let right = min(area.vpn_range.get_end(), vpn_end);
+                        if left < right {
+                            if left == area.vpn_range.get_start() && right == area.vpn_range.get_end() {
+                                area.shrink_to(&mut self.page_table, left);
+                            }
+                            else if left == area.vpn_range.get_start() {
+                                area.shrink_left_to(&mut self.page_table, right);
+                            }
+                            else if right == area.vpn_range.get_end() {
+                                area.shrink_to(&mut self.page_table, left);
+                            }
+                            Some(VPNRange::new(left, right))
+                        }
+                        else {
+                            None
+                        }
+                    }
+                )
+                .collect();
+            intersect.sort_by(|range_a, range_b| range_a.get_start().cmp(&range_b.get_start()));
+            
+            // If there are unmapped pages in range, return false.
+            // Currently we haven't implemented the restoration when error occurs.
+            let Some(first) = intersect.first() else { return false; };
+            let Some(last) = intersect.last() else { return false; };
+            if first.get_start() != vpn_begin || last.get_end() != vpn_end { return false; }
+            for i in  1..intersect.len() {
+                if intersect[i].get_start() != intersect[i - 1].get_end() {
+                    return false;
+                }
+            }
+
+            true
+        } 
     }
 }
 /// map area structure, controls a contiguous piece of virtual memory
@@ -388,6 +483,24 @@ impl MapArea {
             self.unmap_one(page_table, vpn)
         }
         self.vpn_range = VPNRange::new(self.vpn_range.get_start(), new_end);
+    }
+    pub fn shrink_left_to(&mut self, page_table: &mut PageTable, new_start: VirtPageNum) {
+        for vpn in VPNRange::new(self.vpn_range.get_start(),new_start) {
+            self.unmap_one(page_table, vpn)
+        }
+        self.vpn_range = VPNRange::new(new_start, self.vpn_range.get_end());
+    }
+    pub fn split(&mut self, page_table: &mut PageTable, cut: VPNRange) -> MapArea {
+        let mut new_area = Self::new(
+            cut.get_end().into(), self.vpn_range.get_end().into(),
+            self.map_type, self.map_perm
+        );
+        for i in new_area.vpn_range {
+            new_area.data_frames.insert(i, self.data_frames.remove(&i).unwrap());
+        }
+        self.vpn_range = VPNRange::new(self.vpn_range.get_start(), cut.get_end());
+        self.shrink_to(page_table, cut.get_start());
+        new_area
     }
     #[allow(unused)]
     pub fn append_to(&mut self, page_table: &mut PageTable, new_end: VirtPageNum) {

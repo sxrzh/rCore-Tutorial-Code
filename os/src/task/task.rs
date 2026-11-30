@@ -1,15 +1,19 @@
 //! Types related to task management & Functions for completely changing TCB
 use super::TaskContext;
 use super::{kstack_alloc, pid_alloc, KernelStack, PidHandle};
-use crate::config::TRAP_CONTEXT_BASE;
+use crate::config::{INITIAL_PRIORITY, PAGE_SIZE, TRAP_CONTEXT_BASE};
 use crate::fs::{File, Stdin, Stdout};
-use crate::mm::{MemorySet, PhysPageNum, VirtAddr, KERNEL_SPACE};
+use crate::mm::{MapPermission, MemorySet, PhysAddr, PhysPageNum, VirtAddr, KERNEL_SPACE};
 use crate::sync::UPSafeCell;
 use crate::trap::{trap_handler, TrapContext};
 use alloc::sync::{Arc, Weak};
 use alloc::vec;
 use alloc::vec::Vec;
 use core::cell::RefMut;
+use core::cmp::min;
+
+use crate::task::stride::*;
+use crate::task::manager::TASK_MANAGER;
 
 /// Task control block structure
 ///
@@ -35,6 +39,31 @@ impl TaskControlBlock {
     pub fn get_user_token(&self) -> usize {
         let inner = self.inner_exclusive_access();
         inner.memory_set.token()
+    }
+    /// Add the stride by one step
+    pub fn stride_step(&self) {
+        self.inner_exclusive_access().stride_step()
+    }
+    /// Set priority
+    pub fn set_priority(&self, prio: usize) -> bool {
+        self.inner_exclusive_access().set_priority(prio)
+    }
+}
+
+impl PartialEq for TaskControlBlock {
+    fn eq(&self, other: &Self) -> bool {
+        self.inner_exclusive_access().stride == other.inner_exclusive_access().stride
+    }
+}
+impl Eq for TaskControlBlock {}
+impl Ord for TaskControlBlock {
+    fn cmp(&self, other: &Self) -> core::cmp::Ordering {
+        self.inner_exclusive_access().stride.cmp(&other.inner_exclusive_access().stride)
+    }
+}
+impl PartialOrd for TaskControlBlock {
+    fn partial_cmp(&self, other: &Self) -> Option<core::cmp::Ordering> {
+        Some(self.cmp(other))
     }
 }
 
@@ -71,12 +100,20 @@ pub struct TaskControlBlockInner {
 
     /// Program break
     pub program_brk: usize,
+
+    /// Stride value for task scheduling
+    pub stride: Stride,
+
+    /// Pass value for task scheduling
+    pub stride_pass: StridePass,
 }
 
 impl TaskControlBlockInner {
+    /// get the trap context
     pub fn get_trap_cx(&self) -> &'static mut TrapContext {
         self.trap_cx_ppn.get_mut()
     }
+    /// get the user token
     pub fn get_user_token(&self) -> usize {
         self.memory_set.token()
     }
@@ -94,13 +131,59 @@ impl TaskControlBlockInner {
             self.fd_table.len() - 1
         }
     }
+    
+    pub fn translate_address(&self, virt_addr: VirtAddr, is_user: bool, need_write: bool) -> Option<PhysAddr> {
+        let ppn = &self.memory_set
+                      .translate_permitted(virt_addr.floor(), is_user, need_write)?
+                      .ppn();
+        let phys_addr: PhysAddr = (ppn.0 * PAGE_SIZE + virt_addr.page_offset()).into();
+        Some(phys_addr)
+    }
+
+    pub fn get_memory(&self, virt_addr: VirtAddr, is_user: bool) -> Option<u8> {
+        let phys_addr: PhysAddr = self.translate_address(virt_addr, is_user, false)?;
+        unsafe { Some(*(phys_addr.0 as *const u8)) }
+    }
+    
+    pub fn set_memory(&self, virt_addr: VirtAddr, byte: u8, is_user: bool) -> Option<()> {
+        let phys_addr: PhysAddr = self.translate_address(virt_addr, is_user, true)?;
+        unsafe { *(phys_addr.0 as *mut u8) = byte; }
+        Some(())
+    }
+
+    pub fn map(&mut self, start: VirtAddr, len: usize, permission: MapPermission) -> bool {
+        self.memory_set.map(start, len, permission)
+    }
+
+    pub fn unmap(&mut self, start: VirtAddr, len: usize) -> bool {
+        self.memory_set.unmap(start, len)
+    }
+
+    /// calculate stride_pass from priority
+    pub fn calc_pass(prio: usize) -> StridePass {
+        StridePass::from_prio(prio)
+    }
+    
+    /// implement stride_step
+    pub fn stride_step(&mut self) {
+        self.stride.add(self.stride_pass)
+    }
+
+    /// implement set_priority
+    pub fn set_priority(&mut self, prio: usize) -> bool {
+        if prio >= 2 {
+            self.stride_pass = Self::calc_pass(prio);
+            true
+        }
+        else {
+            false
+        }
+    }
 }
 
 impl TaskControlBlock {
-    /// Create a new process
-    ///
-    /// At present, it is only used for the creation of initproc
-    pub fn new(elf_data: &[u8]) -> Self {
+    /// Create a new process with default stride
+    fn new_with_default_stride(elf_data: &[u8], default_stride: Stride) -> Self {
         // memory_set with elf program headers/trampoline/trap context/user stack
         let (memory_set, user_sp, entry_point) = MemorySet::from_elf(elf_data);
         let trap_cx_ppn = memory_set
@@ -135,6 +218,11 @@ impl TaskControlBlock {
                     ],
                     heap_bottom: user_sp,
                     program_brk: user_sp,
+                    stride: TASK_MANAGER.exclusive_access()
+                                .min_stride()
+                                .map(|s| Stride(min(s.0, default_stride.0)))
+                                .unwrap_or(default_stride),
+                    stride_pass: TaskControlBlockInner::calc_pass(INITIAL_PRIORITY),
                 })
             },
         };
@@ -148,6 +236,13 @@ impl TaskControlBlock {
             trap_handler as usize,
         );
         task_control_block
+    }
+
+    /// Create a new process
+    ///
+    /// At present, it is only used for the creation of initproc and spawn
+    pub fn new(elf_data: &[u8]) -> Self {
+        Self::new_with_default_stride(elf_data, Stride::default())
     }
 
     /// Load a new elf to replace the original application address space and start execution
@@ -165,21 +260,23 @@ impl TaskControlBlock {
         inner.memory_set = memory_set;
         // update trap_cx ppn
         inner.trap_cx_ppn = trap_cx_ppn;
+        // initialize base_size
+        inner.base_size = user_sp;
         // initialize trap_cx
-        let trap_cx = TrapContext::app_init_context(
+        let trap_cx = inner.get_trap_cx();
+        *trap_cx = TrapContext::app_init_context(
             entry_point,
             user_sp,
             KERNEL_SPACE.exclusive_access().token(),
             self.kernel_stack.get_top(),
             trap_handler as usize,
         );
-        *inner.get_trap_cx() = trap_cx;
         // **** release current PCB
     }
 
     /// parent process fork the child process
-    pub fn fork(self: &Arc<TaskControlBlock>) -> Arc<TaskControlBlock> {
-        // ---- hold parent PCB lock
+    pub fn fork(self: &Arc<Self>) -> Arc<Self> {
+        // ---- access parent PCB exclusively
         let mut parent_inner = self.inner_exclusive_access();
         // copy user space(include trap context)
         let memory_set = MemorySet::from_existed_user(&parent_inner.memory_set);
@@ -216,6 +313,11 @@ impl TaskControlBlock {
                     fd_table: new_fd_table,
                     heap_bottom: parent_inner.heap_bottom,
                     program_brk: parent_inner.program_brk,
+                    stride: TASK_MANAGER.exclusive_access()
+                                .min_stride()
+                                .map(|s| Stride(min(s.0, parent_inner.stride.0)))
+                                .unwrap_or(parent_inner.stride),
+                    stride_pass: parent_inner.stride_pass,
                 })
             },
         });
@@ -229,6 +331,20 @@ impl TaskControlBlock {
         task_control_block
         // **** release child PCB
         // ---- release parent PCB
+    }
+
+    /// spawn a child process
+    pub fn spawn(self: &Arc<Self>, elf_data: &[u8]) -> Arc<Self> {
+        let mut parent_inner = self.inner_exclusive_access();
+        
+        let new_block = Arc::new(Self::new_with_default_stride(elf_data, parent_inner.stride));
+        let mut new_block_inner = new_block.inner_exclusive_access();
+        new_block_inner.parent = Some(Arc::downgrade(self));
+
+        parent_inner.children.push(new_block.clone());
+
+        drop(new_block_inner);
+        new_block
     }
 
     /// get pid of process
