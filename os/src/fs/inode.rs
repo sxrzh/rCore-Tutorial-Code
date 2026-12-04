@@ -125,6 +125,23 @@ pub fn open_file(name: &str, flags: OpenFlags) -> Option<Arc<OSInode>> {
     }
 }
 
+/// Link a file
+pub fn link_file(old_path: &str, new_path: &str) -> bool {
+    // If we support multi-layer directories in the future, we should find the directory in the last layer first.
+    // Currently, all files are in / (ROOT_INODE).
+
+    ROOT_INODE.link(old_path, new_path)
+}
+
+/// Unlink a file
+pub fn unlink_file(path: &str) -> bool {
+    // If we support multi-layer directories in the future, we should find the directory in the last layer first.
+    // Currently, all files are in / (ROOT_INODE).
+
+    // unlink_file deletes an inode entirely when the link count is reduced to 0
+    ROOT_INODE.unlink(path)
+}
+
 impl File for OSInode {
     fn readable(&self) -> bool {
         self.readable

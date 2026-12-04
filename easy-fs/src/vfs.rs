@@ -138,6 +138,64 @@ impl Inode {
         )))
         // release efs lock automatically by compiler
     }
+    /// Create hard link under current inode by old and new name
+    pub fn link(&self, old_name: &str, new_name: &str) -> bool {
+        if old_name == new_name {
+            return false;
+        }
+
+        // When new_name (not equal to old_name) has already existed in this directory, the behavior is undefined
+
+        let mut fs = self.fs.lock();
+        if let Some(inode_id) = self.read_disk_inode( |disk_inode|
+            self.find_inode_id(old_name, disk_inode)
+        ) {
+            self.modify_disk_inode(|disk_inode| -> bool {
+                // append file
+                let file_count = (disk_inode.size as usize) / DIRENT_SZ;
+                let new_size = (file_count + 1) * DIRENT_SZ;
+
+                // increase size
+                self.increase_size(new_size as u32, disk_inode, &mut fs);
+
+                // write dirent
+                let dirent = DirEntry::new(new_name, inode_id);
+                if disk_inode.write_at(
+                    file_count * DIRENT_SZ,
+                    dirent.as_bytes(),
+                    &self.block_device
+                ) == dirent.as_bytes().len() {
+                    // increase nlink
+                    let (block_id, block_offset) = fs.get_disk_inode_pos(inode_id);
+                    get_block_cache(block_id as usize, Arc::clone(&self.block_device))
+                        .lock()
+                        .modify(block_offset, |inode: &mut DiskInode| {
+                            inode.nlink += 1;
+                        });
+                    true
+                }
+                else {
+                    false
+                }
+            })
+        }
+        else {
+            false
+        }
+    }
+    /// Unlink a name with its inode
+    pub fn unlink(&self, name: &str) -> bool {
+        let mut fs = self.fs.lock();
+        self.modify_disk_inode(|disk_inode| -> bool {
+            if let Some(entry) = self.find_inode_id(name, disk_inode) {
+                // TODO
+                true
+            }
+            else {
+                false
+            }
+        })
+    }
     /// Collect file status: (device, inode, mode, nlink)
     pub fn stat(&self) -> (u64, u32, DiskInodeType, u32) {
         let dev: u64 = 0;
@@ -149,7 +207,7 @@ impl Inode {
                 dev,
                 ino,
                 if disk_inode.is_file() {DiskInodeType::File} else {DiskInodeType::Directory},
-                1
+                disk_inode.nlink,
             )
         )
     }
