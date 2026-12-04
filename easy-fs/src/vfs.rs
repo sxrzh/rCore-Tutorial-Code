@@ -1,3 +1,5 @@
+use crate::BLOCK_SZ;
+
 use super::{
     block_cache_sync_all, get_block_cache, BlockDevice, DirEntry, DiskInode, DiskInodeType,
     EasyFileSystem, DIRENT_SZ,
@@ -137,6 +139,21 @@ impl Inode {
             self.block_device.clone(),
         )))
         // release efs lock automatically by compiler
+    }
+    /// Collect file status: (device, inode, mode, nlink)
+    pub fn stat(&self) -> (u64, u32, DiskInodeType, u32) {
+        let dev: u64 = 0;
+
+        let fs = self.fs.lock();
+        let ino = fs.get_disk_inode_id(self.block_id as u32, self.block_offset);
+        self.read_disk_inode(
+            |disk_inode| (
+                dev,
+                ino,
+                if disk_inode.is_file() {DiskInodeType::File} else {DiskInodeType::Directory},
+                1
+            )
+        )
     }
     /// List inodes under current inode
     pub fn ls(&self) -> Vec<String> {
