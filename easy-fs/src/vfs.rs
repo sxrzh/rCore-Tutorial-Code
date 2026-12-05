@@ -44,6 +44,7 @@ impl Inode {
     /// Find inode under a disk inode by name
     fn find_inode_id(&self, name: &str, disk_inode: &DiskInode) -> Option<u32> {
         // assert it is a directory
+        log::info!("now Inode::find_inode_id({})", name);
         assert!(disk_inode.is_dir());
         let file_count = (disk_inode.size as usize) / DIRENT_SZ;
         let mut dirent = DirEntry::empty();
@@ -53,14 +54,17 @@ impl Inode {
                 DIRENT_SZ,
             );
             if dirent.name() == name {
+                log::info!("({}) found: i = {}, entry = ({}, {})", name, i, dirent.name(), dirent.inode_id());
                 return Some(dirent.inode_id() as u32);
             }
         }
+        log::info!("({}) not found", name);
         None
     }
     /// Swap-remove inode under a disk inode by name
     fn remove_inode_id(&self, name: &str, disk_inode: &mut DiskInode) -> Option<u32> {
         // assert it is a directory
+        log::info!("now Inode::remove_inode_id({})", name);
         assert!(disk_inode.is_dir());
         let file_count = (disk_inode.size as usize) / DIRENT_SZ;
         let mut dirent = DirEntry::empty();
@@ -71,24 +75,40 @@ impl Inode {
                 DIRENT_SZ,
             );
             if dirent.name() == name {
+                log::info!("in remove: ({}) found: i = {}, entry = ({}, {})", name, i, dirent.name(), dirent.inode_id());
                 id = Some((i, dirent.inode_id() as u32));
                 break;
             }
         }
         if let Some((index, inode_id)) = id {
-            let mut dirent_last = DirEntry::empty();
+            log::info!("remove_inode_id: index = {}, inode_id = {}", index, inode_id);
+            
+            // let mut dirent_last = DirEntry::empty();
+            // assert_eq!(
+            //     disk_inode.read_at(DIRENT_SZ * (file_count - 1), dirent_last.as_bytes_mut(), &self.block_device,),
+            //     DIRENT_SZ,
+            // );
+            // assert_eq!(
+            //     disk_inode.write_at(DIRENT_SZ * index, dirent_last.as_bytes(), &self.block_device),
+            //     DIRENT_SZ,
+            // );
+            // log::info!("swapped {} with {}", index, file_count - 1);
+
+            // TEMP
             assert_eq!(
-                disk_inode.read_at(DIRENT_SZ * (file_count - 1), dirent_last.as_bytes_mut(), &self.block_device,),
+                disk_inode.write_at(DIRENT_SZ * index, DirEntry::empty().as_bytes(), &self.block_device),
                 DIRENT_SZ,
             );
-            assert_eq!(
-                disk_inode.write_at(DIRENT_SZ * index, dirent_last.as_bytes(), &self.block_device),
-                DIRENT_SZ,
-            );
-            disk_inode.shrink_size(((file_count - 1) * DIRENT_SZ) as u32, &self.block_device);
+
+            // let data_blocks_dealloc = disk_inode.shrink_size(((file_count - 1) * DIRENT_SZ) as u32, &self.block_device);
+            // for data_block in data_blocks_dealloc.into_iter() {
+            //     self.fs.lock().dealloc_data(data_block);
+            // }
+            log::info!("remove_inode_id will return Some({})", inode_id);
             Some(inode_id)
         }
         else {
+            log::info!("remove: ({}) not found", name);
             None
         }
     }
@@ -219,26 +239,59 @@ impl Inode {
     }
     /// Unlink a name with its inode
     pub fn unlink(&self, name: &str) -> bool {
+        log::info!("Inode::unlink {}", name);
         let mut fs = self.fs.lock();
-        self.modify_disk_inode(|disk_inode| -> bool {
+        let mut inode_to_dealloc = None;
+        if self.modify_disk_inode(|disk_inode| -> bool {
             if let Some(inode_id) = self.remove_inode_id(name, disk_inode) {
+                log::info!("remove_inode_id returned Some({})", inode_id);
                 let (block_id, block_offset) = fs.get_disk_inode_pos(inode_id);
 
                 get_block_cache(block_id as usize, Arc::clone(&self.block_device))
                     .lock()
                     .modify(block_offset, |inode: &mut DiskInode| {
+                        log::info!("before: file inode.nlink = {}", inode.nlink);
                         inode.nlink -= 1;
+                        log::info!("after: file inode.nlink = {}", inode.nlink);
                         if inode.nlink == 0 {
-                            inode.clear_size(&self.block_device);
-                            fs.dealloc_inode(inode_id);
+                            inode_to_dealloc = Some(inode_id);
+                            log::info!("will dealloc {}", inode_id);
                         }
+                        log::info!("lambda end");
                     });
+                log::info!("modify_disk_inode end!");
                 true
             }
             else {
                 false
             }
-        })
+        }) {
+            if let Some(inode_id) = inode_to_dealloc {
+                log::info!("inode_to_dealloc = Some({})", inode_id);
+
+                log::info!("will deallocate blocks of {}", inode_id);
+                let (block_id, block_offset) = fs.get_disk_inode_pos(inode_id);
+                get_block_cache(block_id as usize, Arc::clone(&self.block_device))
+                    .lock()
+                    .modify(block_offset, |inode: &mut DiskInode| {
+                        log::info!("will begin clear_size");
+                        let data_blocks_dealloc = inode.clear_size(&self.block_device);
+                        log::info!("will begin dealloc_data");
+                        for data_block in data_blocks_dealloc.into_iter() {
+                            fs.dealloc_data(data_block);
+                        }
+                        log::info!("deallocated blocks of inode");
+                    });
+                
+                log::info!("will deallocate inode {}", inode_id);
+                fs.dealloc_inode(inode_id);
+                log::info!("deallocated inode");
+            }
+            true
+        }
+        else {
+            false
+        }
     }
     /// Collect file status: (device, inode, mode, nlink)
     pub fn stat(&self) -> (u64, u32, DiskInodeType, u32) {
