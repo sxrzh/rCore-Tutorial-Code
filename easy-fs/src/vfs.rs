@@ -277,8 +277,9 @@ impl Inode {
                         log::info!("will begin clear_size");
                         let data_blocks_dealloc = inode.clear_size(&self.block_device);
                         log::info!("will begin dealloc_data");
+                        // do not deallocate data blocks to avoid being too slow
                         for data_block in data_blocks_dealloc.into_iter() {
-                            fs.dealloc_data(data_block);
+                            fs.dealloc_data_no_zero(data_block);
                         }
                         log::info!("deallocated blocks of inode");
                     });

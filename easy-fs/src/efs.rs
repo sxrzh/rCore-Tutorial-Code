@@ -168,7 +168,7 @@ impl EasyFileSystem {
     }
     /// Deallocate a data block
     pub fn dealloc_data(&mut self, block_id: u32) {
-        log::info!("EFS::dealloc_data({})", block_id);
+        // log::info!("EFS::dealloc_data({})", block_id);
         get_block_cache(block_id as usize, Arc::clone(&self.block_device))
             .lock()
             .modify(0, |data_block: &mut DataBlock| {
@@ -176,6 +176,14 @@ impl EasyFileSystem {
                     *p = 0;
                 })
             });
+        self.data_bitmap.dealloc(
+            &self.block_device,
+            (block_id - self.data_area_start_block) as usize,
+        )
+    }
+    /// Deallocate a data block without zeroing data
+    pub fn dealloc_data_no_zero(&mut self, block_id: u32) {
+        // log::info!("EFS::dealloc_data({})", block_id);
         self.data_bitmap.dealloc(
             &self.block_device,
             (block_id - self.data_area_start_block) as usize,
