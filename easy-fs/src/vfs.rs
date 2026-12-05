@@ -83,27 +83,27 @@ impl Inode {
         if let Some((index, inode_id)) = id {
             log::info!("remove_inode_id: index = {}, inode_id = {}", index, inode_id);
             
-            // let mut dirent_last = DirEntry::empty();
-            // assert_eq!(
-            //     disk_inode.read_at(DIRENT_SZ * (file_count - 1), dirent_last.as_bytes_mut(), &self.block_device,),
-            //     DIRENT_SZ,
-            // );
-            // assert_eq!(
-            //     disk_inode.write_at(DIRENT_SZ * index, dirent_last.as_bytes(), &self.block_device),
-            //     DIRENT_SZ,
-            // );
-            // log::info!("swapped {} with {}", index, file_count - 1);
-
-            // TEMP
+            let mut dirent_last = DirEntry::empty();
             assert_eq!(
-                disk_inode.write_at(DIRENT_SZ * index, DirEntry::empty().as_bytes(), &self.block_device),
+                disk_inode.read_at(DIRENT_SZ * (file_count - 1), dirent_last.as_bytes_mut(), &self.block_device,),
                 DIRENT_SZ,
             );
+            assert_eq!(
+                disk_inode.write_at(DIRENT_SZ * index, dirent_last.as_bytes(), &self.block_device),
+                DIRENT_SZ,
+            );
+            log::info!("swapped {} with {}", index, file_count - 1);
 
-            // let data_blocks_dealloc = disk_inode.shrink_size(((file_count - 1) * DIRENT_SZ) as u32, &self.block_device);
-            // for data_block in data_blocks_dealloc.into_iter() {
-            //     self.fs.lock().dealloc_data(data_block);
-            // }
+            // TEMP
+            // assert_eq!(
+            //     disk_inode.write_at(DIRENT_SZ * index, DirEntry::empty().as_bytes(), &self.block_device),
+            //     DIRENT_SZ,
+            // );
+
+            let data_blocks_dealloc = disk_inode.shrink_size(((file_count - 1) * DIRENT_SZ) as u32, &self.block_device);
+            for data_block in data_blocks_dealloc.into_iter() {
+                self.fs.lock().dealloc_data(data_block);
+            }
             log::info!("remove_inode_id will return Some({})", inode_id);
             Some(inode_id)
         }

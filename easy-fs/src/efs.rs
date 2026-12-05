@@ -183,7 +183,7 @@ impl EasyFileSystem {
     }
     /// Deallocate a data block without zeroing data
     pub fn dealloc_data_no_zero(&mut self, block_id: u32) {
-        // log::info!("EFS::dealloc_data({})", block_id);
+        log::info!("EFS::dealloc_data_no_zero({})", block_id);
         self.data_bitmap.dealloc(
             &self.block_device,
             (block_id - self.data_area_start_block) as usize,

@@ -247,22 +247,32 @@ impl DiskInode {
         let mut data_blocks = self.data_blocks() as usize;
         self.size = new_size;
         let mut current_blocks = self.data_blocks() as usize;
+
+        let orig_indirect1 = self.indirect1;
+        let orig_indirect2 = self.indirect2;
+
         // direct
         while current_blocks < data_blocks.min(INODE_DIRECT_COUNT) {
             v.push(self.direct[current_blocks]);
             self.direct[current_blocks] = 0;
             current_blocks += 1;
         }
-        // indirect1 block
-        if data_blocks > INODE_DIRECT_COUNT {
-            v.push(self.indirect1);
-            data_blocks -= INODE_DIRECT_COUNT;
-            current_blocks = 0;
-        } else {
+
+        if current_blocks == data_blocks {
             return v;
         }
-        // indirect1
-        get_block_cache(self.indirect1 as usize, Arc::clone(block_device))
+        data_blocks -= INODE_DIRECT_COUNT;
+        current_blocks -= INODE_DIRECT_COUNT;
+
+
+        // indirect1 root block
+        if current_blocks == 0 {
+            v.push(self.indirect1);
+            self.indirect1 = 0;
+        }
+
+        // indirect1 blocks
+        get_block_cache(orig_indirect1 as usize, Arc::clone(block_device))
             .lock()
             .modify(0, |indirect1: &mut IndirectBlock| {
                 while current_blocks < data_blocks.min(INODE_INDIRECT1_COUNT) {
@@ -271,46 +281,76 @@ impl DiskInode {
                     current_blocks += 1;
                 }
             });
-        self.indirect1 = 0;
-        // indirect2 block
-        if data_blocks > INODE_INDIRECT1_COUNT {
-            v.push(self.indirect2);
-            data_blocks -= INODE_INDIRECT1_COUNT;
-        } else {
+
+        if current_blocks == data_blocks {
             return v;
         }
-        // indirect2
+        data_blocks -= INODE_INDIRECT1_COUNT;
+        current_blocks = INODE_INDIRECT1_COUNT;
+
+        // indirect2 root block
+        if current_blocks == 0 {
+            v.push(self.indirect2);
+            self.indirect2 = 0;
+        }
+
+        // indirect2 blocks
         assert!(data_blocks <= INODE_INDIRECT2_COUNT);
-        let a1 = data_blocks / INODE_INDIRECT1_COUNT;
-        let b1 = data_blocks % INODE_INDIRECT1_COUNT;
-        get_block_cache(self.indirect2 as usize, Arc::clone(block_device))
+        let bl = current_blocks / INODE_INDIRECT1_COUNT;
+        let br = data_blocks / INODE_INDIRECT1_COUNT;
+        let posl = current_blocks % INODE_INDIRECT1_COUNT;
+        let posr = data_blocks % INODE_INDIRECT1_COUNT;
+        get_block_cache(orig_indirect2 as usize, Arc::clone(block_device))
             .lock()
             .modify(0, |indirect2: &mut IndirectBlock| {
-                // full indirect1 blocks
-                for entry in indirect2.iter_mut().take(a1) {
-                    v.push(*entry);
-                    get_block_cache(*entry as usize, Arc::clone(block_device))
+                let mut remove_in_block = |block_indirect1, l, r| {
+                    get_block_cache(indirect2[block_indirect1] as usize, Arc::clone(block_device))
                         .lock()
                         .modify(0, |indirect1: &mut IndirectBlock| {
-                            for entry in indirect1.iter() {
+                            for entry in indirect1.iter().skip(l).take(r - l) {
                                 v.push(*entry);
                             }
                         });
+                };
+                if bl == br {
+                    remove_in_block(bl, posl, posr);
                 }
-                // last indirect1 block
-                if b1 > 0 {
-                    v.push(indirect2[a1]);
-                    get_block_cache(indirect2[a1] as usize, Arc::clone(block_device))
+                else {
+                    // full indirect1 blocks [bl + 1, br - 1]
+                    for entry in indirect2.iter_mut().skip(bl + 1).take(br - bl - 1) {
+                        v.push(*entry);
+                        get_block_cache(*entry as usize, Arc::clone(block_device))
+                            .lock()
+                            .modify(0, |indirect1: &mut IndirectBlock| {
+                                for entry in indirect1.iter() {
+                                    v.push(*entry);
+                                }
+                            });
+                    }
+
+                    // block bl
+                    if posl == 0 {
+                        v.push(indirect2[bl]);
+                    }
+                    get_block_cache(indirect2[bl] as usize, Arc::clone(block_device))
                         .lock()
                         .modify(0, |indirect1: &mut IndirectBlock| {
-                            for entry in indirect1.iter().take(b1) {
+                            for entry in indirect1.iter().skip(posl) {
                                 v.push(*entry);
                             }
                         });
-                    //indirect2[a1] = 0;
+
+                    // block br
+                    v.push(indirect2[br]);
+                    get_block_cache(indirect2[br] as usize, Arc::clone(block_device))
+                        .lock()
+                        .modify(0, |indirect1: &mut IndirectBlock| {
+                            for entry in indirect1.iter().take(posr) {
+                                v.push(*entry);
+                            }
+                        });
                 }
             });
-        self.indirect2 = 0;
         v
     }
 
