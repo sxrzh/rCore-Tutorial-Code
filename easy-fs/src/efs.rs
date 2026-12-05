@@ -140,6 +140,19 @@ impl EasyFileSystem {
     pub fn alloc_inode(&mut self) -> u32 {
         self.inode_bitmap.alloc(&self.block_device).unwrap() as u32
     }
+    /// Dealloacte an inode
+    pub fn dealloc_inode(&mut self, inode_id: u32) {
+        const INODE_SIZE: usize = core::mem::size_of::<DiskInode>();
+
+        let (block_id, block_offset) = self.get_disk_inode_pos(inode_id);
+        get_block_cache(block_id as usize, Arc::clone(&self.block_device))
+            .lock()
+            .modify(0, |data_block: &mut DataBlock| {
+                // In easy-fs, an inode is always stored in one single block
+                data_block[block_offset..block_offset + INODE_SIZE].fill(0);
+            });
+        self.inode_bitmap.dealloc(&self.block_device, inode_id as usize);
+    }
 
     /// Allocate a data block
     pub fn alloc_data(&mut self) -> u32 {

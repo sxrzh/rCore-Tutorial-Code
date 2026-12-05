@@ -58,6 +58,40 @@ impl Inode {
         }
         None
     }
+    /// Swap-remove inode under a disk inode by name
+    fn remove_inode_id(&self, name: &str, disk_inode: &mut DiskInode) -> Option<u32> {
+        // assert it is a directory
+        assert!(disk_inode.is_dir());
+        let file_count = (disk_inode.size as usize) / DIRENT_SZ;
+        let mut dirent = DirEntry::empty();
+        let mut id = None;
+        for i in 0..file_count {
+            assert_eq!(
+                disk_inode.read_at(DIRENT_SZ * i, dirent.as_bytes_mut(), &self.block_device,),
+                DIRENT_SZ,
+            );
+            if dirent.name() == name {
+                id = Some((i, dirent.inode_id() as u32));
+                break;
+            }
+        }
+        if let Some((index, inode_id)) = id {
+            let mut dirent_last = DirEntry::empty();
+            assert_eq!(
+                disk_inode.read_at(DIRENT_SZ * (file_count - 1), dirent_last.as_bytes_mut(), &self.block_device,),
+                DIRENT_SZ,
+            );
+            assert_eq!(
+                disk_inode.write_at(DIRENT_SZ * index, dirent_last.as_bytes(), &self.block_device),
+                DIRENT_SZ,
+            );
+            disk_inode.shrink_size(((file_count - 1) * DIRENT_SZ) as u32, &self.block_device);
+            Some(inode_id)
+        }
+        else {
+            None
+        }
+    }
     /// Find inode under current inode by name
     pub fn find(&self, name: &str) -> Option<Arc<Inode>> {
         let fs = self.fs.lock();
@@ -187,8 +221,18 @@ impl Inode {
     pub fn unlink(&self, name: &str) -> bool {
         let mut fs = self.fs.lock();
         self.modify_disk_inode(|disk_inode| -> bool {
-            if let Some(entry) = self.find_inode_id(name, disk_inode) {
-                // TODO
+            if let Some(inode_id) = self.remove_inode_id(name, disk_inode) {
+                let (block_id, block_offset) = fs.get_disk_inode_pos(inode_id);
+
+                get_block_cache(block_id as usize, Arc::clone(&self.block_device))
+                    .lock()
+                    .modify(block_offset, |inode: &mut DiskInode| {
+                        inode.nlink -= 1;
+                        if inode.nlink == 0 {
+                            inode.clear_size(&self.block_device);
+                            fs.dealloc_inode(inode_id);
+                        }
+                    });
                 true
             }
             else {
