@@ -4,13 +4,18 @@
 
 ### 实现 `sys_linkat`, `sys_unlinkat`, `sys_fstat`
 
-Coming soon.
++ 实现 `sys_fstat`：在 `DiskInode` 中增加 `nlink` 字段；在 `File` trait 中增加 `stat` 接口，`OSInode` 的实现为读取对应 `DiskInode` 数据，`Stdin`, `Stdout` 的实现为返回默认值；  
+
++ `sys_linkat` 在新文件所在目录（本系统中只有根目录 `/`）的数据中增加一条 entry：文件名为 `new_name` 给出的新文件名，inode 编号与 `old_name` 对应文件相同；对应 inode 的 `nlink` 加一；
+
++ `sys_unlinkat` 先在文件所在目录的数据中找到并删除对应 entry（可以使用交换删除，先与目录最后一项交换然后缩小文件大小即可），对应 inode 的 `nlink` 减一；如果减到了零，需要彻底删除并释放此 inode，先通过 `EasyFileSystem::dealloc_data` 释放文件占用的所有块，之后用新实现的 `EasyFileSystem::dealloc_inode` 释放 inode 编号。需要注意避免 `fs` 的 Mutex 发生死锁。由于 `EasyFileSystem::dealloc_data` 的实现会将块内数据清零，数量多时速度很慢（ch6_file3 超过 CI 的时间限制），因此释放数据块时用的是不清零数据的 `EasyFileSystem::dealloc_data_no_zero`，这样对正常读写文件没有影响，但是被删除的文件可能可以恢复。  
 
 ## 问答作业
 
 1. 在我们的easy-fs中，root inode起着什么作用？如果root inode中的内容损坏了，会发生什么？
 
-> Coming soon.
+> Root inode 是根目录 `/` 对应的 inode，存储根目录下所有文件的 文件名-inode 键值对，用于查找、修改所有文件的列表。
+> 如果 root inode 的内容损坏，会导致 `open`, `exec`, `spawn`, `link`, `unlink` 等所有依赖文件名查找的系统调用不能通过文件名找到对应文件。
 
 ## 荣誉准则
 
