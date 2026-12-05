@@ -242,7 +242,7 @@ impl DiskInode {
     /// Shrink size to new_size and return blocks that should be deallocated.
     /// We will clear the block contents to zero later.
     pub fn shrink_size(&mut self, new_size: u32, block_device: &Arc<dyn BlockDevice>) -> Vec<u32> {
-        log::info!("DiskInode::shrink_size({})", new_size);
+        // log::info!("DiskInode::shrink_size({})", new_size);
         let mut v: Vec<u32> = Vec::new();
         let mut data_blocks = self.data_blocks() as usize;
         self.size = new_size;
@@ -356,7 +356,7 @@ impl DiskInode {
 
     /// Clear size to zero and return blocks that should be deallocated.
     pub fn clear_size(&mut self, block_device: &Arc<dyn BlockDevice>) -> Vec<u32> {
-        log::info!("DiskInode::clear_size()");
+        // log::info!("DiskInode::clear_size()");
         self.shrink_size(0, block_device)
     }
 

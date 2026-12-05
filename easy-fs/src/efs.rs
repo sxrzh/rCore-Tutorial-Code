@@ -142,24 +142,19 @@ impl EasyFileSystem {
     }
     /// Dealloacte an inode
     pub fn dealloc_inode(&mut self, inode_id: u32) {
-        log::info!("EasyFileSystem::dealloc_inode({})", inode_id);
+        // log::info!("EasyFileSystem::dealloc_inode({})", inode_id);
         const INODE_SIZE: usize = core::mem::size_of::<DiskInode>();
 
         let (block_id, block_offset) = self.get_disk_inode_pos(inode_id);
-        log::info!("pos: bid = {}, boff = {}", block_id, block_offset);
         // waiting for lock forever, bug!
         get_block_cache(block_id as usize, Arc::clone(&self.block_device))
             .lock()
             .modify(0, |data_block: &mut DataBlock| {
                 // In easy-fs, an inode is always stored in one single block
-                log::info!("modify data_block");
                 data_block[block_offset..(block_offset + INODE_SIZE)].fill(0);
-                log::info!("modify data_block end");
             });
-        log::info!("modify end returned");
 
         self.inode_bitmap.dealloc(&self.block_device, inode_id as usize);
-        log::info!("EasyFileSystem::dealloc_inode end");
     }
 
     /// Allocate a data block
@@ -168,7 +163,7 @@ impl EasyFileSystem {
     }
     /// Deallocate a data block
     pub fn dealloc_data(&mut self, block_id: u32) {
-        // log::info!("EFS::dealloc_data({})", block_id);
+        // log::info!("EasyFileSystem::dealloc_data({})", block_id);
         get_block_cache(block_id as usize, Arc::clone(&self.block_device))
             .lock()
             .modify(0, |data_block: &mut DataBlock| {
@@ -183,7 +178,7 @@ impl EasyFileSystem {
     }
     /// Deallocate a data block without zeroing data
     pub fn dealloc_data_no_zero(&mut self, block_id: u32) {
-        log::info!("EFS::dealloc_data_no_zero({})", block_id);
+        // log::info!("EasyFileSystem::dealloc_data_no_zero({})", block_id);
         self.data_bitmap.dealloc(
             &self.block_device,
             (block_id - self.data_area_start_block) as usize,
