@@ -1,12 +1,14 @@
 use crate::{
     fs::{open_file, OpenFlags},
-    mm::{translated_ref, translated_refmut, translated_str},
+    mm::{translated_ref, translated_refmut, translated_str, translated_refmut_optional},
     task::{
         current_process, current_task, current_user_token, exit_current_and_run_next, pid2process,
         suspend_current_and_run_next, SignalFlags,
     },
+    timer::get_time_us,
 };
 use alloc::{string::String, sync::Arc, vec::Vec};
+use core::mem::size_of;
 
 #[repr(C)]
 #[derive(Debug)]
@@ -151,12 +153,33 @@ pub fn sys_kill(pid: usize, signal: u32) -> isize {
 /// YOUR JOB: get time with second and microsecond
 /// HINT: You might reimplement it with virtual memory management.
 /// HINT: What if [`TimeVal`] is splitted by two pages ?
-pub fn sys_get_time(_ts: *mut TimeVal, _tz: usize) -> isize {
+pub fn sys_get_time(ts: *mut TimeVal, _tz: usize) -> isize {
     trace!(
-        "kernel:pid[{}] sys_get_time NOT IMPLEMENTED",
+        "kernel:pid[{}] sys_get_time",
         current_task().unwrap().process.upgrade().unwrap().getpid()
     );
-    -1
+    const SIZE: usize = size_of::<TimeVal>();
+    let mut data = [0u8; SIZE];
+    let buf = data.as_mut_ptr() as *mut TimeVal;
+
+    let us = get_time_us();
+    unsafe {
+        *buf = TimeVal {
+            sec: us / 1_000_000,
+            usec: us % 1_000_000,
+        };
+    }
+
+    let token = current_user_token();
+    for i in 0..SIZE {
+        if let Some(phys_buf) = translated_refmut_optional(token, (ts as usize + i) as *mut u8) {
+            *phys_buf = data[i];
+        }
+        else {
+            return -1;
+        }
+    }
+    0
 }
 
 /// mmap syscall
