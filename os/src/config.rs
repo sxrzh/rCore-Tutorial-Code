@@ -20,3 +20,6 @@ pub const TRAMPOLINE: usize = usize::MAX - PAGE_SIZE + 1;
 pub const TRAP_CONTEXT_BASE: usize = TRAMPOLINE - PAGE_SIZE;
 /// qemu board info
 pub use crate::board::{CLOCK_FREQ, MMIO};
+
+/// dead lock indicator
+pub const DEAD_LOCK_INDICATOR: isize = -0xDEAD;
