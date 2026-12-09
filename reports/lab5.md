@@ -4,11 +4,83 @@
 
 ### 实现死锁检测
 
-Coming soon.
+三个数据结构封装成 `DeadlockDetector` 结构体，作为 `ProcessControlBlockInner` 的成员。在创建新的 mutex/semaphore 时增加 Available，在 lock/down 操作前先增加 Need 并跑一次算法检测死锁，有死锁则撤销增加的 Need。如果无死锁，lock/down 成功后撤销增加的 Need 并增加 Allocation，减少 Available。在 unlock/up 操作后减少 Allocation，增加 Available。
 
 ## 问答作业
 
-Coming soon.
+1. 在我们的多线程实现中，当主线程 (即 0 号线程) 退出时，视为整个进程退出， 此时需要结束该进程管理的所有线程并回收其资源。
+    - 需要回收的资源有哪些？ 
+    - 其他线程的 TaskControlBlock 可能在哪些位置被引用，分别是否需要回收，为什么？
+
+> - 需要回收：
+>   - 进程 PID 编号
+>   - 进程的 MemorySet 中 MapArea 映射到的的所有 PPN 及对应内存空间
+>   - 持有的子进程的引用计数
+>   - fd_table 中持有的文件引用计数（包括 OSInose 和 Pipe）
+>   - task_res_allocator 的 recycled 队列占用内核堆
+>   - mutex_list, semaphore_list, condvar_list 中的 mutex、semaphore、condvar
+>   - 进程 ProcessControlBlock、ProcessControlBlockInner 及其中的各种结构体本身占用的内核堆空间
+>   - 所有线程的 TrapContext、用户栈、内核栈
+>   - 所有线程的 TaskControlBlock、TaskControlBlockInner 及其中各种结构体本身占用的内核堆空间
+> - 其他线程的 TaskControlBlock 被引用位置：
+>   - TimerCondVar 引用正在 sleep 的线程的 TCB，需要回收
+>   - TaskManager::ready_queue 引用所有线程的 TCB，需要回收
+>   - ProcessControlBlockInner::tasks 引用进程中所有线程的 TCB，以及 PCB 引用的 MutexBlocking/Semaphore/Condvar 引用正在等待的线程的 TCB，需要回收（在进程的 PCB 被回收时会同时被回收）
+
+2. 对比以下两种 Mutex 中的实现，二者有什么区别？这些区别可能会导致什么问题？
+
+```rust
+impl Mutex for Mutex1 {
+    fn lock(&self) {
+        loop {
+            let mut mutex_inner = self.inner.exclusive_access();
+            if mutex_inner.locked {
+                mutex_inner.wait_queue.push_back(current_task().unwrap());
+                drop(mutex_inner);
+                block_current_and_run_next();
+            } else {
+                mutex_inner.locked = true;
+                break;
+            }
+        }
+    }
+
+    fn unlock(&self) {
+        let mut mutex_inner = self.inner.exclusive_access();
+        assert!(mutex_inner.locked);
+        mutex_inner.locked = false;
+        if let Some(waking_task) = mutex_inner.wait_queue.pop_front() {
+            add_task(waking_task);
+        }
+    }
+}
+
+impl Mutex for Mutex2 {
+    fn lock(&self) {
+        let mut mutex_inner = self.inner.exclusive_access();
+        if mutex_inner.locked {
+            mutex_inner.wait_queue.push_back(current_task().unwrap());
+            drop(mutex_inner);
+            block_current_and_run_next();
+        } else {
+            mutex_inner.locked = true;
+        }
+    }
+
+    fn unlock(&self) {
+        let mut mutex_inner = self.inner.exclusive_access();
+        assert!(mutex_inner.locked);
+        if let Some(waking_task) = mutex_inner.wait_queue.pop_front() {
+            add_task(waking_task);
+        } else {
+            mutex_inner.locked = false;
+        }
+    }
+}
+```
+
+> unlock 时，两个 Mutex 都将正在等待的下一个线程 `add_task` 加入线程调度队列，但是 Mutex1 在其他线程运行时 locked 为 false，Mutex2 在其他线程运行时 locked 为 true，只有所有等待的线程都运行完时 locked 才置为 false。在 Mutex1 实现中，unlock 后，在 waking_task 被唤醒前，其他线程中也可能有线程 lock 了这个 Mutex1，此时 waking_task 被唤醒时这个 mutex 仍然被占用，因此需要 loop 再次进入等待。
+> Mutex1 的实现可能会导致出现过多无用的线程调度（同一个 lock 可能多次进入线程调度队列），增加开销；同时在 lock 后、unlock 执行前其他线程的 lock 会比旧的 lock 先得到 mutex，可能不够公平。
 
 ## 荣誉准则
 
