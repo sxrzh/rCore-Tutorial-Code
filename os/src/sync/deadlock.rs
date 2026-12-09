@@ -1,7 +1,3 @@
-// use super::UPSafeCell;
-// use crate::task::TaskControlBlock;
-// use crate::task::{block_current_and_run_next, suspend_current_and_run_next};
-// use crate::task::{current_task, wakeup_task};
 use alloc::{vec, vec::Vec};
 
 /// Deadlock detector
@@ -45,13 +41,11 @@ impl DeadLockDetector {
 
     /// enable or disable dl-detector
     pub fn enable(&mut self, enabled: bool) {
-        info!("DLD::enable({})", enabled);
         self.enabled = enabled;
     }
 
     /// create a number of new resources
     pub fn create(&mut self, res: usize, cnt: usize) {
-        info!("DLD::create({}, {})", res, cnt);
         if !self.enabled {
             return ;
         }
@@ -61,7 +55,6 @@ impl DeadLockDetector {
 
     /// add a new need
     pub fn need(&mut self, tid: usize, res: usize, cnt: usize) {
-        info!("DLD::need({}, {})", tid, res);
         if !self.enabled {
             return ;
         }
@@ -71,7 +64,6 @@ impl DeadLockDetector {
 
     /// revert a need
     pub fn unneed(&mut self, tid: usize, res: usize, cnt: usize) {
-        info!("DLD::unneed({}, {})", tid, res);
         if !self.enabled {
             return ;
         }
@@ -82,7 +74,6 @@ impl DeadLockDetector {
     
     /// thread gets some resources
     pub fn alloc(&mut self, tid: usize, res: usize, cnt: usize) {
-        info!("DLD::alloc({}, {})", tid, res);
         if !self.enabled {
             return ;
         }
@@ -96,7 +87,6 @@ impl DeadLockDetector {
 
     /// thread releases some resources
     pub fn dealloc(&mut self, tid: usize, res: usize, cnt: usize) {
-        info!("DLD::dealloc({}, {})", tid, res);
         if !self.enabled {
             return ;
         }
@@ -108,10 +98,6 @@ impl DeadLockDetector {
 
     /// detect whether there exists dead lock
     pub fn detect(&self) -> bool {
-        info!("DLD::detect()");
-        info!("enabled: {}", self.enabled);
-        info!("available: {:?}", self.available);
-        info!("alloc_need: {:?}", self.alloc_need);
         if !self.enabled {
             return false;
         }
@@ -124,9 +110,6 @@ impl DeadLockDetector {
         let mut finish: Vec<bool> = vec![false; thread_cnt];
 
         for _round in 0..thread_cnt {
-            info!("Round {}", _round);
-            info!(">> work = {:?}", work);
-            info!(">> finish = {:?}", finish);
             // Step 2: try to find a thread that can be satisfied
             if let Some(i) = (0..thread_cnt).find( |&i| {
                 !finish[i] && (0..res_cnt).all( |j|
@@ -134,7 +117,6 @@ impl DeadLockDetector {
                 )
             }) {
                 // Step 3: simulate that the thread has been finished
-                info!(">> run thread {} until finished, alloc_need = {:?}", i, self.alloc_need);
                 for j in 0..res_cnt {
                     work[j] += self.alloc_need[i][j].0;
                 }
@@ -142,13 +124,11 @@ impl DeadLockDetector {
             }
             else {
                 // no thread can be satisfied, then everything will never change
-                info!("DL detected!");
                 return true;
             }
         }
 
         // all threads can be finished
-        info!("No DL detected.");
         false
     }
 }
